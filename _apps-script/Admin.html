@@ -1506,7 +1506,8 @@ function renderQuoteEditor() {
     field('Note to customer', `<textarea id="qeNotes" placeholder="e.g. Includes free pickup & delivery">${esc(q.notes)}</textarea>`, true) +
     '</div>' +
     '<div class="qtot" id="qeTotals"></div>' +
-    (q.bookingId ? `<div class="info" style="margin-top:10px">Booked as <b>${esc(q.bookingId)}</b> — <a href="#" id="qeOpenBooking">open booking</a></div>` : '');
+    (q.bookingId ? `<div class="info" style="margin-top:10px">Booked as <b>${esc(q.bookingId)}</b> — <a href="#" id="qeOpenBooking">open booking</a></div>` : '') +
+    (q.paylinkUrl ? `<div class="info" style="margin-top:10px">iKhokha link for <b>${fmtR(q.paylinkAmount / 100)}</b> — <a href="${esc(q.paylinkUrl)}" target="_blank" rel="noopener noreferrer">open payment page</a> <button class="btn sm" id="qeCopyPaylink">Copy link</button></div>` : '');
 
   $('dFoot').innerHTML =
     (q.id ? sel('qeStatus', ['Draft', 'Sent', 'Accepted', 'Declined', 'Booked'], q.status).replace('<select', '<select class="btn sm"') : '') +
@@ -1514,6 +1515,7 @@ function renderQuoteEditor() {
     '<button class="btn sm" id="qeEmailBtn">✉️ Email</button>' +
     '<button class="btn sm wa" id="qeWa">💬 WhatsApp</button>' +
     '<div class="spacer"></div>' +
+    (q.id && ['Accepted', 'Booked'].indexOf(q.status) >= 0 && !q.paylinkUrl ? '<button class="btn sm dark" id="qePaylink">Create iK Pay link</button>' : '') +
     (q.bookingId ? '' : '<button class="btn sm primary" id="qeBook">→ Booking</button>') +
     '<button class="btn sm dark" id="qeSave">Save</button>';
 
@@ -1598,6 +1600,11 @@ function wireQuoteEditor() {
   $('qeWa').onclick = quoteWhatsApp;
   $('qeEmailBtn').onclick = quoteEmail;
   $('qePrint').onclick = quotePrint;
+  if ($('qePaylink')) $('qePaylink').onclick = quotePaylink;
+  if ($('qeCopyPaylink')) $('qeCopyPaylink').onclick = async () => {
+    try { await navigator.clipboard.writeText(QE.paylinkUrl); toast('Payment link copied'); }
+    catch (_) { window.prompt('Copy this payment link', QE.paylinkUrl); }
+  };
   if ($('qeBook')) $('qeBook').onclick = quoteToBooking;
   if ($('qeOpenBooking')) $('qeOpenBooking').onclick = e => { e.preventDefault(); openBookingById(QE.bookingId); };
 }
@@ -1645,6 +1652,15 @@ async function quoteEmail() {
   if (!(await saveQuote())) return;
   try { QE = await api('adminSendQuote', QE.id, 'email'); syncQuote(); toast('Quote emailed with PDF to ' + QE.email); }
   catch (e) { toast('Email failed: ' + e.message); }
+}
+
+async function quotePaylink() {
+  if (!(await saveQuote())) return;
+  try {
+    QE = await api('adminCreatePaymentLink', QE.id);
+    syncQuote();
+    toast('iK Pay link created. Copy it from the quote to send to the customer.');
+  } catch (e) { toast('Payment link failed: ' + e.message); }
 }
 
 function syncQuote() {
