@@ -89,6 +89,7 @@ const PRICE_HEADERS = ['Service', 'Category', 'Item', 'Unit', 'Price', 'Active']
 const QUOTE_HEADERS = [
   'Quote ID', 'Created', 'Service', 'Name', 'Phone', 'Email', 'Suburb', 'Lines',
   'Express', 'Discount', 'Subtotal', 'Total', 'Status', 'Valid Until', 'Notes', 'Booking ID', 'Sent',
+  'Paylink ID', 'Paylink URL', 'Paylink Amount', 'Paylink Created',
 ];
 const QUOTE_STATUSES = ['Draft', 'Sent', 'Accepted', 'Declined', 'Booked'];
 const USER_HEADERS = ['Email', 'Name', 'Role', 'Active', 'Last Login', 'Salt', 'Hash'];
@@ -354,6 +355,8 @@ function doGet(e) {
 
 // Website booking form -> Pending booking
 function doPost(e) {
+  if (e && e.parameter && e.parameter.action === 'ikhokhaCallback') return json_({ ok: true });
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
@@ -676,6 +679,10 @@ function adminSaveQuote(key, q) {
     const id = isNew ? makeQuoteId_() : q.id;
     const valid = parseDate_(q.validUntil) || new Date(Date.now() + CONFIG.QUOTE_VALID_DAYS * 86400000);
     const status = QUOTE_STATUSES.indexOf(q.status) >= 0 ? q.status : 'Draft';
+    const previous = isNew ? null : readQuoteRow_(sh, row);
+    if (previous && previous.paylinkUrl && Math.round(previous.total * 100) !== Math.round(calc.total * 100)) {
+      throw new Error('This quote already has an iKhokha payment link. Create a new quote to avoid leaving a link for an outdated amount.');
+    }
 
     const rec = {
       'Quote ID': id,
@@ -706,6 +713,94 @@ function adminSaveQuote(key, q) {
     logActivity_('quote', null, (isNew ? 'Quote created: ' : 'Quote updated: ') + saved.id + ' for ' + saved.name +
       ' — ' + fmtR_(saved.total) + ' (' + service + ')');
     return saved;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function adminCreatePaymentLink(key, id) {
+  checkKey_(key);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const row = findQuoteRow_(id);
+    if (!row) throw new Error('Quote ' + id + ' not found');
+    const sh = getQuotesSheet_();
+    const q = readQuoteRow_(sh, row);
+    if (['Accepted', 'Booked'].indexOf(q.status) < 0) {
+      throw new Error('Accept or book this quote before creating a payment link');
+    }
+    if (q.paylinkUrl) return q;
+    if (!(q.total > 0)) throw new Error('The quote total must be greater than zero');
+
+    const props = PropertiesService.getScriptProperties();
+    const appId = String(props.getProperty('IKHOKHA_APP_ID') || '').trim();
+    const appKey = String(props.getProperty('IKHOKHA_APP_KEY') || '').trim();
+    if (!appId || !appKey) {
+      throw new Error('Configure IKHOKHA_APP_ID and IKHOKHA_APP_KEY in Apps Script project properties first');
+    }
+
+    const endpoint = 'https://api.ikhokha.com/public-api/v1/api/payment';
+    const endpointPath = '/public-api/v1/api/payment';
+    const webAppUrl = appBaseUrl_();
+    if (!webAppUrl) throw new Error('Deploy the Apps Script web app before creating payment links');
+    const externalTransactionId = Utilities.getUuid();
+    const siteUrl = CONFIG.WEBSITE + '/?quote=' + encodeURIComponent(q.id);
+    const callbackUrl = webAppUrl + (webAppUrl.indexOf('?') >= 0 ? '&' : '?') + 'action=ikhokhaCallback';
+    const request = {
+      entityID: q.id,
+      externalEntityID: q.id,
+      amount: Math.round(q.total * 100),
+      currency: 'ZAR',
+      requesterUrl: siteUrl,
+      description: q.service + ' services - quote ' + q.id,
+      paymentReference: q.id,
+      mode: 'live',
+      externalTransactionID: externalTransactionId,
+      urls: {
+        callbackUrl: callbackUrl,
+        successPageUrl: CONFIG.WEBSITE + '/?payment=success&quote=' + encodeURIComponent(q.id),
+        failurePageUrl: CONFIG.WEBSITE + '/?payment=failed&quote=' + encodeURIComponent(q.id),
+        cancelUrl: CONFIG.WEBSITE + '/?payment=cancelled&quote=' + encodeURIComponent(q.id),
+      },
+    };
+    const requestBody = JSON.stringify(request);
+    const signedPayload = (endpointPath + requestBody)
+      .replace(/[\\"']/g, '\\$&')
+      .replace(/\u0000/g, '\\0');
+    const signatureBytes = Utilities.computeHmacSha256Signature(signedPayload, appKey);
+    const signature = signatureBytes.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+    const response = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: requestBody,
+      headers: { Accept: 'application/json', 'IK-APPID': appId, 'IK-SIGN': signature },
+      muteHttpExceptions: true,
+    });
+    const statusCode = response.getResponseCode();
+    let result;
+    try { result = JSON.parse(response.getContentText()); }
+    catch (_) { throw new Error('iKhokha returned an unreadable response (HTTP ' + statusCode + ')'); }
+    if (statusCode < 200 || statusCode >= 300) {
+      const detail = result && typeof result === 'object'
+        ? result.message || result.error || result.responseCode || 'unknown error'
+        : 'unknown error';
+      throw new Error('iKhokha rejected the payment link request (HTTP ' + statusCode + '): ' +
+        String(detail));
+    }
+    const paylinkUrl = String(result.paylinkUrl || '');
+    const paylinkId = String(result.paylinkID || '');
+    if (!/^https:\/\//i.test(paylinkUrl) || !paylinkId) {
+      throw new Error('iKhokha did not return a valid payment link');
+    }
+
+    sh.getRange(row, Q['Paylink ID']).setValue(paylinkId);
+    sh.getRange(row, Q['Paylink URL']).setValue(paylinkUrl);
+    sh.getRange(row, Q['Paylink Amount']).setValue(request.amount);
+    sh.getRange(row, Q['Paylink Created']).setValue(new Date());
+    SpreadsheetApp.flush();
+    logActivity_('quote', null, 'iKhokha payment link created for quote ' + q.id + ' — ' + fmtR_(q.total));
+    return readQuoteRow_(sh, row);
   } finally {
     lock.releaseLock();
   }
@@ -819,6 +914,17 @@ function getQuotesSheet_() {
     sh.getRange('E:E').setNumberFormat('@');
     sh.getRange('J:L').setNumberFormat('"R"#,##0.00');
     sh.hideColumns(Q['Lines']);
+  } else {
+    const headers = sh.getLastColumn()
+      ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0]
+      : [];
+    QUOTE_HEADERS.forEach(header => {
+      if (headers.indexOf(header) < 0) {
+        const col = headers.length + 1;
+        styleHeader_(sh.getRange(1, col).setValue(header));
+        headers.push(header);
+      }
+    });
   }
   return sh;
 }
@@ -888,6 +994,10 @@ function toQuote_(v, dv) {
     notes: String(g('Notes') || ''),
     bookingId: String(g('Booking ID') || ''),
     sent: g('Sent') instanceof Date ? g('Sent').toISOString() : '',
+    paylinkId: String(g('Paylink ID') || ''),
+    paylinkUrl: String(g('Paylink URL') || ''),
+    paylinkAmount: Number(g('Paylink Amount')) || 0,
+    paylinkCreated: g('Paylink Created') instanceof Date ? g('Paylink Created').toISOString() : '',
   };
 }
 
