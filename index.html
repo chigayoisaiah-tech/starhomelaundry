@@ -1877,7 +1877,7 @@
             <div class="service-card">
                 <div class="service-icon">⚡</div>
                 <h3>Express Service</h3>
-                <p>Need it urgently? Our express same-day service gets your laundry cleaned and returned on the same day.</p>
+                <p>Need it urgently? Our express same-day service gets your laundry cleaned and returned on the same day. <strong>Express is only available for laundry picked up before 11am.</strong></p>
             </div>
         </div>
     </section>
@@ -2010,7 +2010,7 @@
                 <div class="step">
                     <div class="step-number">4</div>
                     <h3>We Deliver</h3>
-                    <p>Fresh, clean laundry delivered back to you within 24 hours or same day with express service</p>
+                    <p>Fresh, clean laundry delivered back to you within 24 hours, or same day with express service if picked up before 11am</p>
                 </div>
             </div>
         </div>
@@ -2073,8 +2073,9 @@
                         <select id="delivery-option" name="delivery-option" required>
                             <option value="">Select option</option>
                             <option value="standard">Standard (24 hours)</option>
-                            <option value="express">Express (Same Day - +50%)</option>
+                            <option value="express">Express (Same Day - +50%) - pickup before 11am only</option>
                         </select>
+                        <small id="express-note" role="status" hidden>Express is not available for this pickup time. Choose a slot before 10:00 AM for same-day service, or select Standard.</small>
                     </div>
                     <div class="form-group full-width">
                         <label for="address">Pickup Address *</label>
@@ -2550,6 +2551,28 @@
             setTimeout(() => successMsg.classList.remove('show'), 60000);
         }
 
+        // Express (same day) is only available for pickup slots that end before 11am
+        (function () {
+            const expressSlots = ['06:00-08:00', '08:00-10:00'];
+            const form = document.getElementById('bookingForm');
+            const pickupTime = document.getElementById('pickup-time');
+            const delivery = document.getElementById('delivery-option');
+            const expressOption = delivery.querySelector('option[value="express"]');
+            const note = document.getElementById('express-note');
+
+            function updateExpress() {
+                const tooLate = pickupTime.value !== '' && !expressSlots.includes(pickupTime.value);
+                expressOption.disabled = tooLate;
+                if (tooLate && delivery.value === 'express') delivery.value = '';
+                note.hidden = !tooLate;
+            }
+
+            pickupTime.addEventListener('change', updateExpress);
+            delivery.addEventListener('change', updateExpress);
+            form.addEventListener('reset', () => setTimeout(updateExpress, 0));
+            updateExpress();
+        })();
+
         document.getElementById('bookingForm').addEventListener('submit', async function(e) {
             e.preventDefault();
 
@@ -2618,7 +2641,7 @@
                 '\n\nFor queries: +27 65 299 2030 | info@starhomecleaners.co.za\n— The Starhome Team';
 
             const customerPhone  = data.phone.replace(/\D/g, '');
-            const starhomeWAURL  = 'https://wa.me/27652992030?text=' + encodeURIComponent(starhomeWAMsg);
+            const starhomeWAURL  = 'https://wa.me/27624961315?text=' + encodeURIComponent(starhomeWAMsg);
             const customerWAURL  = 'https://wa.me/' + customerPhone + '?text=' + encodeURIComponent(customerWAMsg);
 
             window.open(starhomeWAURL, '_blank');
